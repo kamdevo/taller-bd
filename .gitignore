@@ -11,3 +11,6 @@ postgres/data/*
 
 # Variables de entorno locales (si el estudiante personalizó credenciales/puertos).
 .env
+
+
+.claude
