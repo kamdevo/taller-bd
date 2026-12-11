@@ -6,10 +6,11 @@ import jwt from 'jsonwebtoken';
 import swaggerJsdoc from 'swagger-jsdoc';
 import { apiReference } from '@scalar/express-api-reference';
 import { pools } from './pools.js';
+import { validarLibros, validarLectores, resumen, MAX_FILAS } from './carga-csv.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: '2mb' }));   // admite los CSV de la carga masiva
 app.use(express.static(path.join(__dirname, 'public')));
 
 const JWT_SECRET = process.env.JWT_SECRET ?? 'clave_secreta_grupo_80';
@@ -23,6 +24,24 @@ function manejarErrorPg(err, res) {
   if (code === '42501') return res.status(403).json({ error: 'Privilegios insuficientes en base de datos' });
   if (code === '23514' || code === '22P02') return res.status(400).json({ error: 'Datos inválidos: ' + err.message });
   return res.status(500).json({ error: 'Error interno del servidor', detalle: err.message });
+}
+
+// --- TRANSACCIÓN CON UN ROL ---
+// Toma una conexión del pool del perfil, ejecuta fn dentro de BEGIN/COMMIT y
+// hace ROLLBACK si algo falla (la carga masiva es todo o nada).
+async function enTransaccion(pool, fn) {
+  const cliente = await pool.connect();
+  try {
+    await cliente.query('BEGIN');
+    const resultado = await fn(cliente);
+    await cliente.query('COMMIT');
+    return resultado;
+  } catch (err) {
+    await cliente.query('ROLLBACK');
+    throw err;
+  } finally {
+    cliente.release();
+  }
 }
 
 // --- MIDDLEWARE DE AUTENTICACIÓN ---
@@ -237,6 +256,126 @@ app.patch('/api/libros/:isbn', autenticar(['bibliotecario']), async (req, res) =
 
 /**
  * @openapi
+ * /api/libros/carga:
+ *   post:
+ *     summary: Carga masiva de libros desde CSV (g80_bibliotecario)
+ *     description: |
+ *       Columnas: isbn, titulo, autor, categoria, anio_publicacion, ejemplares_disponibles.
+ *       Mismas reglas que postgres/scripts/Proyecto/S14-carga-libros.sql. Las filas válidas se
+ *       insertan en una sola transacción (libro + n ejemplares); las inválidas se devuelven con su motivo.
+ *     tags: [Libros]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [contenido]
+ *             properties:
+ *               archivo: { type: string, example: "libros_semilla.csv" }
+ *               contenido: { type: string, description: "Texto completo del CSV, con encabezado" }
+ *     responses:
+ *       200: { description: "Resumen: cargadas, ejemplares creados y rechazadas (línea, contenido, motivo)" }
+ *       400: { description: Archivo vacío o con demasiadas filas }
+ */
+app.post('/api/libros/carga', autenticar(['bibliotecario']), async (req, res) => {
+  const { archivo = 'archivo.csv', contenido } = req.body ?? {};
+  if (!contenido?.trim()) return res.status(400).json({ error: 'El archivo está vacío' });
+  try {
+    const isbns = String(contenido).split(/\r?\n/).slice(1)
+      .map(l => (l.split(',')[0] ?? '').trim().replace(/[- ]/g, '')).filter(Boolean);
+    const { rows: existentes } = await pools.bibliotecario.query(
+      'SELECT isbn FROM libro WHERE isbn = ANY($1::varchar[])', [isbns]
+    );
+    const filas = validarLibros(contenido, new Set(existentes.map(r => r.isbn)));
+    if (filas.length === 0) return res.status(400).json({ error: 'El archivo no tiene filas de datos' });
+    if (filas.length > MAX_FILAS) return res.status(400).json({ error: `Máximo ${MAX_FILAS} filas por archivo` });
+
+    const validas = filas.filter(f => !f.motivo);
+    let ejemplares = 0;
+    if (validas.length > 0) {
+      ejemplares = await enTransaccion(pools.bibliotecario, async (db) => {
+        await db.query(
+          `INSERT INTO libro (isbn, titulo, autor, categoria, anio_publicacion)
+           SELECT x.isbn, x.titulo, x.autor, NULLIF(x.categoria, ''), x.anio
+           FROM unnest($1::varchar[], $2::varchar[], $3::varchar[], $4::varchar[], $5::int[])
+                AS x(isbn, titulo, autor, categoria, anio)`,
+          [validas.map(f => f.isbn), validas.map(f => f.titulo), validas.map(f => f.autor),
+           validas.map(f => f.categoria), validas.map(f => Number(f.anio))]
+        );
+        // ejemplares_disponibles = n  ->  copias 1..n
+        const { rowCount } = await db.query(
+          `INSERT INTO ejemplar (isbn, numero_ejemplar)
+           SELECT x.isbn, g
+           FROM unnest($1::varchar[], $2::int[]) AS x(isbn, n)
+           CROSS JOIN LATERAL generate_series(1, x.n) AS g`,
+          [validas.map(f => f.isbn), validas.map(f => Number(f.ejemplares))]
+        );
+        return rowCount;
+      });
+    }
+    res.json(resumen(filas, { archivo, ejemplares }));
+  } catch (err) {
+    manejarErrorPg(err, res);
+  }
+});
+
+/**
+ * @openapi
+ * /api/libros/{isbn}/ejemplares:
+ *   post:
+ *     summary: Agregar ejemplares (copias físicas) a un libro activo (g80_bibliotecario)
+ *     tags: [Libros]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - in: path
+ *         name: isbn
+ *         required: true
+ *         schema: { type: string }
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               cantidad: { type: integer, minimum: 1, maximum: 20, example: 1 }
+ *     responses:
+ *       201: { description: Ejemplares creados con su número consecutivo }
+ *       400: { description: Cantidad inválida }
+ *       404: { description: Libro no encontrado o dado de baja }
+ */
+app.post('/api/libros/:isbn/ejemplares', autenticar(['bibliotecario']), async (req, res) => {
+  const cantidad = Number(req.body?.cantidad ?? 1);
+  if (!Number.isInteger(cantidad) || cantidad < 1 || cantidad > 20) {
+    return res.status(400).json({ error: 'La cantidad debe ser un entero entre 1 y 20' });
+  }
+  try {
+    const libro = await pools.bibliotecario.query(
+      'SELECT 1 FROM libro WHERE isbn = $1 AND activo = true',
+      [req.params.isbn]
+    );
+    if (libro.rowCount === 0) return res.status(404).json({ error: 'Libro no encontrado o dado de baja' });
+
+    // Numeración consecutiva a partir del último ejemplar del libro
+    const { rows } = await pools.bibliotecario.query(
+      `INSERT INTO ejemplar (isbn, numero_ejemplar)
+       SELECT $1::varchar, COALESCE((SELECT max(numero_ejemplar) FROM ejemplar WHERE isbn = $1::varchar), 0) + g
+       FROM generate_series(1, $2::int) AS g
+       RETURNING numero_ejemplar`,
+      [req.params.isbn, cantidad]
+    );
+    res.status(201).json({
+      mensaje: `${rows.length} ejemplar(es) agregado(s)`,
+      numeros: rows.map(r => r.numero_ejemplar)
+    });
+  } catch (err) {
+    manejarErrorPg(err, res);
+  }
+});
+
+/**
+ * @openapi
  * /api/libros/{isbn}:
  *   delete:
  *     summary: Baja lógica de un libro (activo = false) (g80_bibliotecario)
@@ -339,6 +478,69 @@ app.post('/api/lectores', autenticar(['bibliotecario']), async (req, res) => {
 
 /**
  * @openapi
+ * /api/lectores/carga:
+ *   post:
+ *     summary: Carga masiva de lectores desde CSV (g80_bibliotecario)
+ *     description: |
+ *       Columnas: documento, nombres, apellidos, correo, telefono.
+ *       Mismas reglas que postgres/scripts/Proyecto/S14-carga-lectores.sql. La contraseña inicial
+ *       de cada lector es su documento, guardada con hash bcrypt (nunca en texto plano).
+ *     tags: [Lectores]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [contenido]
+ *             properties:
+ *               archivo: { type: string, example: "lectores_semilla.csv" }
+ *               contenido: { type: string, description: "Texto completo del CSV, con encabezado" }
+ *     responses:
+ *       200: { description: "Resumen: cargadas y rechazadas (línea, contenido, motivo)" }
+ *       400: { description: Archivo vacío o con demasiadas filas }
+ */
+app.post('/api/lectores/carga', autenticar(['bibliotecario']), async (req, res) => {
+  const { archivo = 'archivo.csv', contenido } = req.body ?? {};
+  if (!contenido?.trim()) return res.status(400).json({ error: 'El archivo está vacío' });
+  try {
+    const lineas = String(contenido).split(/\r?\n/).slice(1).map(l => l.split(',').map(c => c.trim()));
+    const { rows: existentes } = await pools.bibliotecario.query(
+      `SELECT documento, correo FROM usuario
+       WHERE documento = ANY($1::varchar[]) OR correo = ANY($2::varchar[])`,
+      [lineas.map(c => c[0] ?? ''), lineas.map(c => (c[3] ?? '').toLowerCase())]
+    );
+    const filas = validarLectores(
+      contenido,
+      new Set(existentes.map(r => r.documento)),
+      new Set(existentes.map(r => r.correo))
+    );
+    if (filas.length === 0) return res.status(400).json({ error: 'El archivo no tiene filas de datos' });
+    if (filas.length > MAX_FILAS) return res.status(400).json({ error: `Máximo ${MAX_FILAS} filas por archivo` });
+
+    const validas = filas.filter(f => !f.motivo);
+    if (validas.length > 0) {
+      // Contraseña inicial = documento, con hash bcrypt (igual que el script S14)
+      const hashes = await Promise.all(validas.map(f => bcrypt.hash(f.documento, 10)));
+      await enTransaccion(pools.bibliotecario, (db) => db.query(
+        `INSERT INTO usuario (documento, nombres, apellidos, correo, telefono, password_hash, id_rol)
+         SELECT x.documento, x.nombres, x.apellidos, x.correo, NULLIF(x.telefono, ''), x.hash,
+                (SELECT id FROM rol WHERE nombre = 'lector')
+         FROM unnest($1::varchar[], $2::varchar[], $3::varchar[], $4::varchar[], $5::varchar[], $6::varchar[])
+              AS x(documento, nombres, apellidos, correo, telefono, hash)`,
+        [validas.map(f => f.documento), validas.map(f => f.nombres), validas.map(f => f.apellidos),
+         validas.map(f => f.correo), validas.map(f => f.telefono), hashes]
+      ));
+    }
+    res.json(resumen(filas, { archivo }));
+  } catch (err) {
+    manejarErrorPg(err, res);
+  }
+});
+
+/**
+ * @openapi
  * /api/lectores/{id}:
  *   patch:
  *     summary: Actualizar datos de un lector (g80_bibliotecario)
@@ -405,6 +607,35 @@ app.delete('/api/lectores/:id', autenticar(['bibliotecario']), async (req, res) 
 // =====================================================================
 // PRÉSTAMOS Y DEVOLUCIONES (g80_bibliotecario + CALL SECURITY DEFINER)
 // =====================================================================
+
+/**
+ * @openapi
+ * /api/prestamos:
+ *   get:
+ *     summary: Listar préstamos abiertos (activos y en mora) desde la vista prestamo_estado (g80_bibliotecario)
+ *     tags: [Préstamos]
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200: { description: Préstamos sin devolución, los vencidos primero }
+ */
+app.get('/api/prestamos', autenticar(['bibliotecario']), async (_req, res) => {
+  try {
+    const { rows } = await pools.bibliotecario.query(
+      `SELECT pe.id, pe.isbn, l.titulo, pe.numero_ejemplar,
+              u.documento AS documento_lector,
+              u.nombres || ' ' || u.apellidos AS lector,
+              pe.fecha_prestamo, pe.fecha_esperada_devolucion, pe.estado
+       FROM prestamo_estado pe
+       JOIN libro l   ON l.isbn = pe.isbn
+       JOIN usuario u ON u.id = pe.id_lector
+       WHERE pe.estado <> 'devuelto'
+       ORDER BY pe.fecha_esperada_devolucion, pe.id`
+    );
+    res.json(rows);
+  } catch (err) {
+    manejarErrorPg(err, res);
+  }
+});
 
 /**
  * @openapi
