@@ -1,12 +1,9 @@
 -- =====================================================================
--- roles.sql · Roles de PostgreSQL, mínimo privilegio y puertas seguras
+-- 05_roles.sql · Roles de PostgreSQL, mínimo privilegio y puertas seguras
 -- Grupo 80 · Proyecto Biblioteca
 --
--- Uso manual (desde la raíz del repo, después de esquema/programación/reportes):
---   docker compose exec postgres psql -U curso -d curso -f /scripts/Proyecto/roles.sql
---
--- También se copia como postgres/init/05_roles.sql para arranque limpio.
--- No modifica 02_programacion.sql ni 03_reportes.sql.
+-- Copia de postgres/scripts/Proyecto/roles.sql para ejecución automática
+-- al inicializar postgres/data/ desde cero.
 --
 -- Roles creados (ninguno es superusuario; contraseñas de desarrollo):
 --   g80_lector        / lector_g80_2026

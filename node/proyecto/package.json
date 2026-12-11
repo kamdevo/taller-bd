@@ -1,16 +1,19 @@
 {
-  "name": "s24-primer-programa",
+  "name": "biblioteca-api-g80",
   "version": "1.0.0",
-  "description": "S24: un programa en Node.js que consulta PostgreSQL, la inyección SQL y una API de una sola ruta",
+  "description": "Hito 5: API REST y seguridad por roles para Biblioteca (Grupo 80)",
   "type": "module",
   "private": true,
   "scripts": {
+    "start": "node servidor.js",
     "servidor": "node servidor.js"
   },
   "dependencies": {
+  "@scalar/express-api-reference": "*",
     "bcryptjs": "^3.0.3",
     "express": "5.1.0",
     "jsonwebtoken": "^9.0.3",
-    "pg": "8.16.3"
+    "pg": "8.16.3",
+    "swagger-jsdoc": "^6.2.8"
   }
 }

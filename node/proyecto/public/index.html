@@ -1,0 +1,686 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sistema de Biblioteca · Grupo 80</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col">
+
+  <!-- Barra superior -->
+  <header class="bg-indigo-900 text-white shadow-md">
+    <div class="max-w-6xl mx-auto px-4 py-4 flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <span class="text-2xl">📚</span>
+        <div>
+          <h1 class="font-bold text-lg leading-tight">Biblioteca Universitaria · Grupo 80</h1>
+          <p class="text-xs text-indigo-200">PostgreSQL RBAC + Express REST API</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-3">
+        <a href="/docs" target="_blank" class="text-xs bg-indigo-800 hover:bg-indigo-700 px-3 py-1.5 rounded border border-indigo-600 transition">
+          OpenAPI /docs ↗
+        </a>
+        <div id="user-badge" class="hidden items-center gap-3 bg-indigo-950 px-3 py-1.5 rounded-lg text-sm">
+          <span id="user-info" class="font-medium"></span>
+          <span id="user-role" class="text-xs uppercase px-2 py-0.5 rounded bg-emerald-600 text-white font-semibold"></span>
+          <button onclick="logout()" class="text-xs text-rose-300 hover:text-rose-200 underline ml-1">Salir</button>
+        </div>
+        <button id="btn-open-login" onclick="toggleLoginModal(true)" class="bg-emerald-500 hover:bg-emerald-600 text-white font-medium text-sm px-4 py-2 rounded-lg shadow transition">
+          Iniciar Sesión
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Alertas globales -->
+  <div id="toast" class="hidden fixed bottom-5 right-5 z-50 max-w-md px-4 py-3 rounded-lg shadow-lg text-white text-sm font-medium transition-all"></div>
+
+  <!-- Contenedor principal -->
+  <main class="max-w-6xl mx-auto w-full px-4 py-6 flex-1 space-y-6">
+
+    <!-- Pestañas de navegación -->
+    <nav id="tabs-nav" class="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+      <button onclick="showTab('catalogo')" data-tab="catalogo" class="tab-btn px-4 py-2 rounded-lg text-sm font-semibold bg-indigo-600 text-white">
+        Catálogo de Libros
+      </button>
+      <button onclick="showTab('mis-prestamos')" data-tab="mis-prestamos" class="tab-btn hidden px-4 py-2 rounded-lg text-sm font-semibold bg-white text-slate-600 hover:bg-slate-100">
+        Mis Préstamos
+      </button>
+      <button onclick="showTab('circulacion')" data-tab="circulacion" class="tab-btn hidden px-4 py-2 rounded-lg text-sm font-semibold bg-white text-slate-600 hover:bg-slate-100">
+        Préstamos y Devoluciones
+      </button>
+      <button onclick="showTab('gestion-libros')" data-tab="gestion-libros" class="tab-btn hidden px-4 py-2 rounded-lg text-sm font-semibold bg-white text-slate-600 hover:bg-slate-100">
+        Gestionar Libros y Lectores
+      </button>
+      <button onclick="showTab('cuentas')" data-tab="cuentas" class="tab-btn hidden px-4 py-2 rounded-lg text-sm font-semibold bg-white text-slate-600 hover:bg-slate-100">
+        Administración de Cuentas
+      </button>
+      <button onclick="showTab('reportes')" data-tab="reportes" class="tab-btn hidden px-4 py-2 rounded-lg text-sm font-semibold bg-white text-slate-600 hover:bg-slate-100">
+        Reportes de Auditoría
+      </button>
+    </nav>
+
+    <!-- VISTA 1: CATÁLOGO (Público / g80_lector) -->
+    <section id="tab-catalogo" class="tab-panel space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-4 bg-white p-4 rounded-xl shadow-sm border border-slate-200">
+        <div>
+          <h2 class="text-lg font-bold text-slate-800">Catálogo Disponible</h2>
+          <p class="text-xs text-slate-500">Consulta ejecutada con el rol de mínimo privilegio <code class="bg-slate-100 px-1 rounded">g80_lector</code></p>
+        </div>
+        <div class="flex gap-2 w-full sm:w-auto">
+          <input id="filtro-catalogo" oninput="filtrarCatalogo()" type="text" placeholder="Buscar por título, autor, ISBN o categoría..."
+                 class="w-full sm:w-80 px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          <button onclick="cargarCatalogo()" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium">↻</button>
+        </div>
+      </div>
+
+      <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-x-auto">
+        <table class="w-full text-left border-collapse text-sm">
+          <thead>
+            <tr class="bg-slate-100 text-slate-600 border-b border-slate-200 text-xs uppercase">
+              <th class="py-3 px-4">ISBN</th>
+              <th class="py-3 px-4">Título</th>
+              <th class="py-3 px-4">Autor</th>
+              <th class="py-3 px-4">Categoría</th>
+              <th class="py-3 px-4 text-center">Año</th>
+              <th class="py-3 px-4 text-center">Disponibles</th>
+            </tr>
+          </thead>
+          <tbody id="tabla-catalogo" class="divide-y divide-slate-100"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- VISTA 2: MIS PRÉSTAMOS (g80_lector) -->
+    <section id="tab-mis-prestamos" class="tab-panel hidden space-y-4">
+      <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-200 flex justify-between items-center">
+        <div>
+          <h2 class="text-lg font-bold">Mi Historial de Préstamos</h2>
+          <p class="text-xs text-slate-500">Consulta privada mediante función <code class="bg-slate-100 px-1 rounded">prestamos_de(id)</code></p>
+        </div>
+        <button onclick="cargarMisPrestamos()" class="px-3 py-1.5 bg-indigo-50 text-indigo-700 rounded-lg text-sm font-medium hover:bg-indigo-100">Actualizar</button>
+      </div>
+      <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-x-auto">
+        <table class="w-full text-left border-collapse text-sm">
+          <thead>
+            <tr class="bg-slate-100 text-slate-600 border-b text-xs uppercase">
+              <th class="py-3 px-4">ID</th>
+              <th class="py-3 px-4">Libro</th>
+              <th class="py-3 px-4">Ejemplar</th>
+              <th class="py-3 px-4">Fecha Préstamo</th>
+              <th class="py-3 px-4">Límite Devolución</th>
+              <th class="py-3 px-4">Estado</th>
+            </tr>
+          </thead>
+          <tbody id="tabla-mis-prestamos" class="divide-y divide-slate-100"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- VISTA 3: CIRCULACIÓN - PRÉSTAMOS Y DEVOLUCIONES (g80_bibliotecario) -->
+    <section id="tab-circulacion" class="tab-panel hidden grid md:grid-cols-2 gap-6">
+      <form onsubmit="registrarPrestamo(event)" class="bg-white p-6 rounded-xl shadow-sm border border-slate-200 space-y-4">
+        <h3 class="font-bold text-base text-indigo-900 border-b pb-2">Registrar Nuevo Préstamo</h3>
+        <p class="text-xs text-slate-500">Ejecuta <code class="bg-slate-100 px-1 rounded">CALL registrar_prestamo(...)</code> validando límite de 3 libros y mora.</p>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">Documento del Lector</label>
+          <input id="prestamo-doc" required placeholder="Ej: 1000000001" class="w-full px-3 py-2 border rounded-lg text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">ISBN del Libro</label>
+          <input id="prestamo-isbn" required placeholder="Ej: 9780000000007" class="w-full px-3 py-2 border rounded-lg text-sm" />
+        </div>
+        <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 rounded-lg text-sm">
+          Confirmar Préstamo
+        </button>
+      </form>
+
+      <form onsubmit="registrarDevolucion(event)" class="bg-white p-6 rounded-xl shadow-sm border border-slate-200 space-y-4">
+        <h3 class="font-bold text-base text-emerald-900 border-b pb-2">Registrar Devolución</h3>
+        <p class="text-xs text-slate-500">Ejecuta <code class="bg-slate-100 px-1 rounded">CALL registrar_devolucion(...)</code> y libera el ejemplar.</p>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">ID del Préstamo Activo</label>
+          <input id="devolucion-id" type="number" required placeholder="Ej: 1" class="w-full px-3 py-2 border rounded-lg text-sm" />
+        </div>
+        <button type="submit" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2 rounded-lg text-sm">
+          Registrar Devolución
+        </button>
+      </form>
+    </section>
+
+    <!-- VISTA 4: GESTIÓN DE LIBROS Y LECTORES (g80_bibliotecario) -->
+    <section id="tab-gestion-libros" class="tab-panel hidden space-y-6">
+      <div class="grid md:grid-cols-2 gap-6">
+        <form onsubmit="crearLibro(event)" class="bg-white p-5 rounded-xl shadow-sm border border-slate-200 space-y-3">
+          <h3 class="font-bold text-sm text-slate-800 border-b pb-2">Agregar Nuevo Libro</h3>
+          <div class="grid grid-cols-2 gap-3">
+            <input id="libro-isbn" required placeholder="ISBN (13 dígitos)" class="px-3 py-2 border rounded-lg text-sm" />
+            <input id="libro-anio" type="number" required placeholder="Año publicación" class="px-3 py-2 border rounded-lg text-sm" />
+          </div>
+          <input id="libro-titulo" required placeholder="Título del libro" class="w-full px-3 py-2 border rounded-lg text-sm" />
+          <div class="grid grid-cols-2 gap-3">
+            <input id="libro-autor" required placeholder="Autor" class="px-3 py-2 border rounded-lg text-sm" />
+            <input id="libro-categoria" required placeholder="Categoría" class="px-3 py-2 border rounded-lg text-sm" />
+          </div>
+          <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-medium py-2 rounded-lg text-sm">Guardar Libro</button>
+        </form>
+
+        <form onsubmit="crearLector(event)" class="bg-white p-5 rounded-xl shadow-sm border border-slate-200 space-y-3">
+          <h3 class="font-bold text-sm text-slate-800 border-b pb-2">Registrar Nuevo Lector</h3>
+          <div class="grid grid-cols-2 gap-3">
+            <input id="lector-doc" required placeholder="Documento" class="px-3 py-2 border rounded-lg text-sm" />
+            <input id="lector-tel" placeholder="Teléfono" class="px-3 py-2 border rounded-lg text-sm" />
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <input id="lector-nombres" required placeholder="Nombres" class="px-3 py-2 border rounded-lg text-sm" />
+            <input id="lector-apellidos" required placeholder="Apellidos" class="px-3 py-2 border rounded-lg text-sm" />
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <input id="lector-correo" type="email" required placeholder="Correo electrónico" class="px-3 py-2 border rounded-lg text-sm" />
+            <input id="lector-pass" type="password" required placeholder="Contraseña inicial" class="px-3 py-2 border rounded-lg text-sm" />
+          </div>
+          <button type="submit" class="w-full bg-slate-800 hover:bg-slate-900 text-white font-medium py-2 rounded-lg text-sm">Registrar Lector</button>
+        </form>
+      </div>
+
+      <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-x-auto">
+        <div class="p-4 border-b flex justify-between items-center">
+          <h3 class="font-bold text-sm">Lectores Registrados (sin acceso a password_hash)</h3>
+          <button onclick="cargarLectores()" class="text-xs bg-slate-100 px-3 py-1 rounded hover:bg-slate-200">Actualizar lista</button>
+        </div>
+        <table class="w-full text-left border-collapse text-sm">
+          <thead>
+            <tr class="bg-slate-100 text-slate-600 border-b text-xs uppercase">
+              <th class="py-2.5 px-4">Documento</th>
+              <th class="py-2.5 px-4">Nombre Completo</th>
+              <th class="py-2.5 px-4">Correo</th>
+              <th class="py-2.5 px-4">Estado</th>
+              <th class="py-2.5 px-4 text-right">Acción</th>
+            </tr>
+          </thead>
+          <tbody id="tabla-lectores" class="divide-y divide-slate-100"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- VISTA 5: ADMINISTRACIÓN DE CUENTAS (g80_administrador) -->
+    <section id="tab-cuentas" class="tab-panel hidden space-y-6">
+      <form onsubmit="crearCuenta(event)" class="bg-white p-5 rounded-xl shadow-sm border border-slate-200 grid sm:grid-cols-4 gap-3 items-end">
+        <div>
+          <label class="block text-xs font-semibold mb-1">Documento</label>
+          <input id="cta-doc" required class="w-full px-3 py-2 border rounded-lg text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold mb-1">Nombres</label>
+          <input id="cta-nombres" required class="w-full px-3 py-2 border rounded-lg text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold mb-1">Apellidos</label>
+          <input id="cta-apellidos" required class="w-full px-3 py-2 border rounded-lg text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold mb-1">Correo</label>
+          <input id="cta-correo" type="email" required class="w-full px-3 py-2 border rounded-lg text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold mb-1">Contraseña</label>
+          <input id="cta-pass" type="password" required class="w-full px-3 py-2 border rounded-lg text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold mb-1">Perfil / Rol</label>
+          <select id="cta-perfil" class="w-full px-3 py-2 border rounded-lg text-sm bg-white">
+            <option value="lector">lector</option>
+            <option value="bibliotecario">bibliotecario</option>
+            <option value="administrador">administrador</option>
+            <option value="auditor">auditor</option>
+          </select>
+        </div>
+        <div class="sm:col-span-2">
+          <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 rounded-lg text-sm">
+            Crear Cuenta de Usuario
+          </button>
+        </div>
+      </form>
+
+      <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-x-auto">
+        <table class="w-full text-left border-collapse text-sm">
+          <thead>
+            <tr class="bg-slate-100 text-slate-600 border-b text-xs uppercase">
+              <th class="py-3 px-4">ID</th>
+              <th class="py-3 px-4">Documento</th>
+              <th class="py-3 px-4">Usuario</th>
+              <th class="py-3 px-4">Correo</th>
+              <th class="py-3 px-4">Perfil</th>
+              <th class="py-3 px-4">Estado</th>
+              <th class="py-3 px-4 text-right">Baja / Reactivar</th>
+            </tr>
+          </thead>
+          <tbody id="tabla-cuentas" class="divide-y divide-slate-100"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- VISTA 6: REPORTES DE AUDITORÍA (g80_auditor) -->
+    <section id="tab-reportes" class="tab-panel hidden space-y-4">
+      <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-200 flex flex-wrap gap-2 items-center justify-between">
+        <div>
+          <h2 class="text-lg font-bold">Reportes de Auditoría</h2>
+          <p class="text-xs text-slate-500">Consultas de solo lectura sobre vistas con el rol <code class="bg-slate-100 px-1 rounded">g80_auditor</code></p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button onclick="cargarReporte('mas-prestados')" class="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 rounded-lg text-xs font-semibold">Libros más prestados</button>
+          <button onclick="cargarReporte('mas-leen')" class="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 rounded-lg text-xs font-semibold">Lectores que más leen</button>
+          <button onclick="cargarReporte('morosos')" class="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-800 rounded-lg text-xs font-semibold">Lectores morosos</button>
+          <button onclick="cargarReporte('en-mora')" class="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-lg text-xs font-semibold">Préstamos en mora</button>
+        </div>
+      </div>
+
+      <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-x-auto">
+        <table id="tabla-reporte" class="w-full text-left border-collapse text-sm">
+          <tbody class="divide-y divide-slate-100">
+            <tr><td class="p-6 text-center text-slate-400">Selecciona un reporte arriba para consultar la vista.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Modal de Login -->
+  <div id="login-modal" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-40 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 space-y-5">
+      <div class="flex justify-between items-center border-b pb-3">
+        <h3 class="font-bold text-lg text-slate-800">Acceso al Sistema</h3>
+        <button onclick="toggleLoginModal(false)" class="text-slate-400 hover:text-slate-600 text-xl">&times;</button>
+      </div>
+      <form onsubmit="login(event)" class="space-y-4">
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">Correo electrónico o Documento</label>
+          <input id="login-id" required placeholder="Ej: 1000000001 o correo@..." class="w-full px-3 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">Contraseña</label>
+          <input id="login-pass" type="password" required placeholder="••••••••" class="w-full px-3 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+        </div>
+        <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 rounded-lg text-sm transition">
+          Entrar
+        </button>
+      </form>
+      <p class="text-xs text-slate-400 text-center">
+        Autenticado por PostgreSQL mediante <code class="bg-slate-100 px-1 rounded">g80_autenticador</code>
+      </p>
+    </div>
+  </div>
+
+  <script>
+    let catalogoData = [];
+    let sesion = JSON.parse(localStorage.getItem('bib_sesion') || 'null');
+
+    function notify(msg, isError = false) {
+      const toast = document.getElementById('toast');
+      toast.textContent = msg;
+      toast.className = `fixed bottom-5 right-5 z-50 max-w-md px-4 py-3 rounded-lg shadow-lg text-white text-sm font-medium ${isError ? 'bg-rose-600' : 'bg-emerald-600'}`;
+      toast.classList.remove('hidden');
+      setTimeout(() => toast.classList.add('hidden'), 4000);
+    }
+
+    async function api(url, options = {}) {
+      const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+      if (sesion?.token) headers['Authorization'] = `Bearer ${sesion.token}`;
+      const res = await fetch(url, { ...options, headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Error HTTP ${res.status}`);
+      return data;
+    }
+
+    function toggleLoginModal(show) {
+      document.getElementById('login-modal').classList.toggle('hidden', !show);
+    }
+
+    async function login(e) {
+      e.preventDefault();
+      try {
+        const data = await api('/api/login', {
+          method: 'POST',
+          body: JSON.stringify({
+            identificador: document.getElementById('login-id').value,
+            password: document.getElementById('login-pass').value
+          })
+        });
+        sesion = data;
+        localStorage.setItem('bib_sesion', JSON.stringify(sesion));
+        toggleLoginModal(false);
+        actualizarUI();
+        notify(`Bienvenido, ${sesion.usuario.nombres} (${sesion.usuario.perfil})`);
+      } catch (err) {
+        notify(err.message, true);
+      }
+    }
+
+    function logout() {
+      sesion = null;
+      localStorage.removeItem('bib_sesion');
+      actualizarUI();
+      showTab('catalogo');
+      notify('Sesión cerrada');
+    }
+
+    function actualizarUI() {
+      const badge = document.getElementById('user-badge');
+      const btnLogin = document.getElementById('btn-open-login');
+      const perfil = sesion?.usuario?.perfil;
+
+      if (sesion) {
+        badge.classList.remove('hidden');
+        badge.classList.add('flex');
+        btnLogin.classList.add('hidden');
+        document.getElementById('user-info').textContent = `${sesion.usuario.nombres} ${sesion.usuario.apellidos}`;
+        document.getElementById('user-role').textContent = perfil;
+      } else {
+        badge.classList.add('hidden');
+        badge.classList.remove('flex');
+        btnLogin.classList.remove('hidden');
+      }
+
+      const permisosTabs = {
+        'catalogo': true,
+        'mis-prestamos': perfil === 'lector',
+        'circulacion': perfil === 'bibliotecario',
+        'gestion-libros': perfil === 'bibliotecario',
+        'cuentas': perfil === 'administrador',
+        'reportes': perfil === 'auditor'
+      };
+
+      document.querySelectorAll('.tab-btn').forEach(btn => {
+        const tab = btn.dataset.tab;
+        btn.classList.toggle('hidden', !permisosTabs[tab]);
+      });
+
+      if (perfil === 'lector') { showTab('mis-prestamos'); cargarMisPrestamos(); }
+      else if (perfil === 'bibliotecario') { showTab('circulacion'); cargarLectores(); }
+      else if (perfil === 'administrador') { showTab('cuentas'); cargarCuentas(); }
+      else if (perfil === 'auditor') { showTab('reportes'); cargarReporte('mas-prestados'); }
+    }
+
+    function showTab(tabName) {
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
+      document.getElementById(`tab-${tabName}`).classList.remove('hidden');
+
+      document.querySelectorAll('.tab-btn').forEach(b => {
+        const active = b.dataset.tab === tabName;
+        b.className = `tab-btn px-4 py-2 rounded-lg text-sm font-semibold transition ${
+          active ? 'bg-indigo-600 text-white' : 'bg-white text-slate-600 hover:bg-slate-100'
+        }`;
+      });
+    }
+
+    // --- CATÁLOGO ---
+    async function cargarCatalogo() {
+      try {
+        catalogoData = await api('/api/catalogo');
+        renderCatalogo(catalogoData);
+      } catch (err) {
+        notify(err.message, true);
+      }
+    }
+
+    function filtrarCatalogo() {
+      const q = document.getElementById('filtro-catalogo').value.toLowerCase();
+      const filtrados = catalogoData.filter(l =>
+        l.titulo.toLowerCase().includes(q) ||
+        l.autor.toLowerCase().includes(q) ||
+        l.isbn.includes(q) ||
+        l.categoria.toLowerCase().includes(q)
+      );
+      renderCatalogo(filtrados);
+    }
+
+    function renderCatalogo(lista) {
+      const tbody = document.getElementById('tabla-catalogo');
+      const esBiblio = sesion?.usuario?.perfil === 'bibliotecario';
+      tbody.innerHTML = lista.map(l => `
+        <tr class="hover:bg-slate-50">
+          <td class="py-3 px-4 font-mono text-xs text-slate-500">${l.isbn}</td>
+          <td class="py-3 px-4 font-semibold text-slate-800">${l.titulo}</td>
+          <td class="py-3 px-4 text-slate-600">${l.autor}</td>
+          <td class="py-3 px-4"><span class="bg-slate-100 text-slate-700 px-2 py-0.5 rounded text-xs">${l.categoria}</span></td>
+          <td class="py-3 px-4 text-center text-slate-500">${l.anio_publicacion}</td>
+          <td class="py-3 px-4 text-center">
+            <span class="px-2.5 py-0.5 rounded-full text-xs font-bold ${l.disponibles > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}">
+              ${l.disponibles} / ${l.ejemplares}
+            </span>
+            ${esBiblio ? `<button onclick="bajaLibro('${l.isbn}')" class="ml-2 text-xs text-rose-600 hover:underline">Baja</button>` : ''}
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    // --- MIS PRÉSTAMOS ---
+    async function cargarMisPrestamos() {
+      try {
+        const rows = await api('/api/mis-prestamos');
+        const tbody = document.getElementById('tabla-mis-prestamos');
+        tbody.innerHTML = rows.length ? rows.map(p => `
+          <tr>
+            <td class="py-3 px-4 font-mono text-xs">${p.id}</td>
+            <td class="py-3 px-4 font-medium">${p.titulo} <span class="text-xs text-slate-400">(${p.isbn})</span></td>
+            <td class="py-3 px-4">#${p.numero_ejemplar}</td>
+            <td class="py-3 px-4">${p.fecha_prestamo?.slice(0,10)}</td>
+            <td class="py-3 px-4">${p.fecha_esperada_devolucion?.slice(0,10)}</td>
+            <td class="py-3 px-4">
+              <span class="px-2 py-0.5 rounded text-xs font-semibold ${p.en_mora ? 'bg-rose-100 text-rose-800' : 'bg-indigo-100 text-indigo-800'}">
+                ${p.estado}
+              </span>
+            </td>
+          </tr>
+        `).join('') : '<tr><td colspan="6" class="p-6 text-center text-slate-400">No tienes préstamos registrados.</td></tr>';
+      } catch (err) {
+        notify(err.message, true);
+      }
+    }
+
+    // --- BIBLIOTECARIO ---
+    async function registrarPrestamo(e) {
+      e.preventDefault();
+      try {
+        const res = await api('/api/prestamos', {
+          method: 'POST',
+          body: JSON.stringify({
+            documento_lector: document.getElementById('prestamo-doc').value,
+            isbn: document.getElementById('prestamo-isbn').value
+          })
+        });
+        notify(res.mensaje);
+        e.target.reset();
+        cargarCatalogo();
+      } catch (err) {
+        notify(err.message, true);
+      }
+    }
+
+    async function registrarDevolucion(e) {
+      e.preventDefault();
+      try {
+        const id = document.getElementById('devolucion-id').value;
+        const res = await api(`/api/prestamos/${id}/devolucion`, { method: 'POST' });
+        notify(res.mensaje);
+        e.target.reset();
+        cargarCatalogo();
+      } catch (err) {
+        notify(err.message, true);
+      }
+    }
+
+    async function crearLibro(e) {
+      e.preventDefault();
+      try {
+        await api('/api/libros', {
+          method: 'POST',
+          body: JSON.stringify({
+            isbn: document.getElementById('libro-isbn').value,
+            titulo: document.getElementById('libro-titulo').value,
+            autor: document.getElementById('libro-autor').value,
+            categoria: document.getElementById('libro-categoria').value,
+            anio_publicacion: Number(document.getElementById('libro-anio').value)
+          })
+        });
+        notify('Libro agregado al catálogo');
+        e.target.reset();
+        cargarCatalogo();
+      } catch (err) {
+        notify(err.message, true);
+      }
+    }
+
+    async function bajaLibro(isbn) {
+      if (!confirm(`¿Dar de baja lógica al libro ${isbn}?`)) return;
+      try {
+        await api(`/api/libros/${isbn}`, { method: 'DELETE' });
+        notify('Libro dado de baja');
+        cargarCatalogo();
+      } catch (err) {
+        notify(err.message, true);
+      }
+    }
+
+    async function crearLector(e) {
+      e.preventDefault();
+      try {
+        await api('/api/lectores', {
+          method: 'POST',
+          body: JSON.stringify({
+            documento: document.getElementById('lector-doc').value,
+            nombres: document.getElementById('lector-nombres').value,
+            apellidos: document.getElementById('lector-apellidos').value,
+            correo: document.getElementById('lector-correo').value,
+            telefono: document.getElementById('lector-tel').value,
+            password: document.getElementById('lector-pass').value
+          })
+        });
+        notify('Lector registrado');
+        e.target.reset();
+        cargarLectores();
+      } catch (err) {
+        notify(err.message, true);
+      }
+    }
+
+    async function cargarLectores() {
+      try {
+        const rows = await api('/api/lectores');
+        document.getElementById('tabla-lectores').innerHTML = rows.map(u => `
+          <tr>
+            <td class="py-2.5 px-4 font-mono text-xs">${u.documento}</td>
+            <td class="py-2.5 px-4 font-medium">${u.nombres} ${u.apellidos}</td>
+            <td class="py-2.5 px-4 text-slate-500">${u.correo}</td>
+            <td class="py-2.5 px-4">${u.activo ? '<span class="text-emerald-600 font-semibold text-xs">Activo</span>' : '<span class="text-rose-600 text-xs">Inactivo</span>'}</td>
+            <td class="py-2.5 px-4 text-right">
+              ${u.activo ? `<button onclick="bajaLector(${u.id})" class="text-xs text-rose-600 hover:underline">Desactivar</button>` : ''}
+            </td>
+          </tr>
+        `).join('');
+      } catch (err) {
+        notify(err.message, true);
+      }
+    }
+
+    async function bajaLector(id) {
+      try {
+        await api(`/api/lectores/${id}`, { method: 'DELETE' });
+        notify('Lector desactivado');
+        cargarLectores();
+      } catch (err) {
+        notify(err.message, true);
+      }
+    }
+
+    // --- ADMINISTRADOR ---
+    async function cargarCuentas() {
+      try {
+        const rows = await api('/api/cuentas');
+        document.getElementById('tabla-cuentas').innerHTML = rows.map(c => `
+          <tr>
+            <td class="py-3 px-4 font-mono text-xs">${c.id}</td>
+            <td class="py-3 px-4 font-mono text-xs">${c.documento}</td>
+            <td class="py-3 px-4 font-medium">${c.nombres} ${c.apellidos}</td>
+            <td class="py-3 px-4 text-slate-500">${c.correo}</td>
+            <td class="py-3 px-4"><span class="bg-indigo-50 text-indigo-800 px-2 py-0.5 rounded text-xs font-semibold">${c.perfil}</span></td>
+            <td class="py-3 px-4">${c.activo ? '✅ Activa' : '⛔ Inactiva'}</td>
+            <td class="py-3 px-4 text-right">
+              <button onclick="toggleCuenta(${c.id}, ${!c.activo})" class="text-xs text-indigo-600 hover:underline">
+                ${c.activo ? 'Desactivar' : 'Reactivar'}
+              </button>
+            </td>
+          </tr>
+        `).join('');
+      } catch (err) {
+        notify(err.message, true);
+      }
+    }
+
+    async function crearCuenta(e) {
+      e.preventDefault();
+      try {
+        await api('/api/cuentas', {
+          method: 'POST',
+          body: JSON.stringify({
+            documento: document.getElementById('cta-doc').value,
+            nombres: document.getElementById('cta-nombres').value,
+            apellidos: document.getElementById('cta-apellidos').value,
+            correo: document.getElementById('cta-correo').value,
+            password: document.getElementById('cta-pass').value,
+            perfil: document.getElementById('cta-perfil').value
+          })
+        });
+        notify('Cuenta creada');
+        e.target.reset();
+        cargarCuentas();
+      } catch (err) {
+        notify(err.message, true);
+      }
+    }
+
+    async function toggleCuenta(id, activo) {
+      try {
+        await api(`/api/cuentas/${id}`, { method: 'PATCH', body: JSON.stringify({ activo }) });
+        notify('Estado de cuenta actualizado');
+        cargarCuentas();
+      } catch (err) {
+        notify(err.message, true);
+      }
+    }
+
+    // --- AUDITOR ---
+    async function cargarReporte(tipo) {
+      try {
+        const rows = await api(`/api/reportes/${tipo}`);
+        const tabla = document.getElementById('tabla-reporte');
+        if (!rows.length) {
+          tabla.innerHTML = '<tbody><tr><td class="p-6 text-center text-slate-400">Sin registros en este reporte.</td></tr></tbody>';
+          return;
+        }
+        const cols = Object.keys(rows[0]);
+        tabla.innerHTML = `
+          <thead>
+            <tr class="bg-slate-100 text-slate-600 border-b text-xs uppercase">
+              ${cols.map(c => `<th class="py-3 px-4">${c.replaceAll('_', ' ')}</th>`).join('')}
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            ${rows.map(r => `<tr>${cols.map(c => `<td class="py-3 px-4">${r[c] ?? '-'}</td>`).join('')}</tr>`).join('')}
+          </tbody>
+        `;
+      } catch (err) {
+        notify(err.message, true);
+      }
+    }
+
+    // Arranque inicial
+    cargarCatalogo();
+    actualizarUI();
+  </script>
+</body>
+</html>
